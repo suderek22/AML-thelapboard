@@ -287,7 +287,24 @@ fn live_public_apis_load_both_boards_player_times_and_thumbnail() {
         let car = catalog
             .get(&id)
             .expect("Top car must have catalog metadata");
-        assert!(api.thumbnail(car).unwrap().is_some());
+        use base64::Engine;
+        let thumbnail = api
+            .thumbnail(car)
+            .unwrap()
+            .expect("Top car must have a thumbnail");
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(thumbnail)
+            .unwrap();
+        assert_eq!(
+            image::guess_format(&bytes).unwrap(),
+            image::ImageFormat::Png
+        );
+        let image = image::load_from_memory(&bytes).unwrap().to_rgba8();
+        assert!(image.width() <= 320 && image.height() <= 180);
+        if id == 2046 {
+            assert_eq!(image.dimensions(), (256, 144));
+            assert_eq!(image.get_pixel(0, 0).0[3], 0);
+        }
         println!(
             "{}: {} cars; {}: {} players, best {}",
             if stock { "stock" } else { "all" },

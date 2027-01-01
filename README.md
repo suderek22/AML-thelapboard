@@ -6,6 +6,9 @@ A native Windows x64 plugin for [Anthem Mod Manager](https://github.com/suderek2
 - Left: searchable **Place / Car name / Time** table, ranked by each car's fastest lap.
 - **Stock cars only** uses the service's stock board, not a guessed local filter.
 - Select a car to see its thumbnail above all players' personal-best times, fastest first, on the right.
+- Thumbnails preserve PNG transparency, without a baked-in black background or JPEG artifacts.
+  They fit within 320x180 (one third smaller than the previous 480x270 limit);
+  smaller source images stay at native resolution instead of being enlarged.
 - Resizable panes, alternating table rows, keyboard selection and independent scrolling.
 - Refresh, loading, empty-state and explicit API/thumbnail error messages. No example or fabricated times.
 
@@ -46,6 +49,6 @@ cargo build --release --target x86_64-pc-windows-msvc
 ```
 
 Or run `.\build.ps1`, which runs offline tests, builds the DLL, validates its
-Windows version metadata, and creates `dist\AML-TheLapboard-1.0.0-win64.zip`.
+Windows version metadata, and creates `dist\AML-TheLapboard-1.0.1-win64.zip`.
 The raw DLL is `target\x86_64-pc-windows-msvc\release\aml_thelapboard.dll`.
 The live API check is optional and intentionally excluded from CI.

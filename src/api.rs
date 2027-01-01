@@ -205,27 +205,50 @@ impl Api {
             .pop_if_empty()
             .extend([&car.collection_id, &car.id, &car.thumbnail_image]);
         let bytes = self.get(url, MAX_JSON)?;
-        let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-            .with_guessed_format()
-            .map_err(|error| format!("Invalid car thumbnail: {error}"))?;
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(4096);
-        limits.max_image_height = Some(4096);
-        limits.max_alloc = Some(64 * 1024 * 1024);
-        reader.limits(limits);
-        let image = reader
-            .decode()
-            .map_err(|error| format!("Could not decode car thumbnail: {error}"))?
-            .thumbnail(480, 270)
-            .to_rgb8();
-        let mut encoded = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, 85)
-            .encode_image(&image)
-            .map_err(|error| format!("Could not prepare car thumbnail: {error}"))?;
-        Ok(Some(
-            base64::engine::general_purpose::STANDARD.encode(encoded),
-        ))
+        prepare_thumbnail(&bytes).map(Some)
     }
+}
+
+fn prepare_thumbnail(bytes: &[u8]) -> Result<String, String> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|error| format!("Invalid car thumbnail: {error}"))?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let mut image = reader
+        .decode()
+        .map_err(|error| format!("Could not decode car thumbnail: {error}"))?;
+    if image.width() > 320 || image.height() > 180 {
+        // Filter premultiplied channels so invisible RGB cannot bleed into car edges.
+        let mut rgba = image.to_rgba32f();
+        for pixel in rgba.pixels_mut() {
+            let alpha = pixel.0[3];
+            for channel in &mut pixel.0[..3] {
+                *channel *= alpha;
+            }
+        }
+        let mut resized = image::DynamicImage::ImageRgba32F(rgba)
+            .resize(320, 180, image::imageops::FilterType::Triangle)
+            .to_rgba32f();
+        for pixel in resized.pixels_mut() {
+            let alpha = pixel.0[3];
+            if alpha > 0.0 {
+                for channel in &mut pixel.0[..3] {
+                    *channel /= alpha;
+                }
+            }
+        }
+        image = image::DynamicImage::ImageRgba32F(resized);
+    }
+    let mut encoded = std::io::Cursor::new(Vec::new());
+    image
+        .to_rgba8()
+        .write_to(&mut encoded, image::ImageFormat::Png)
+        .map_err(|error| format!("Could not prepare car thumbnail: {error}"))?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(encoded.into_inner()))
 }
 
 pub fn best_cars(records: Vec<Record>) -> Vec<Record> {
@@ -269,4 +292,50 @@ pub fn best_players(records: Vec<Record>) -> Vec<Record> {
 
 pub fn time(ms: u64) -> String {
     format!("{}:{:02}.{:03}", ms / 60_000, ms / 1000 % 60, ms % 1000)
+}
+
+#[cfg(test)]
+mod thumbnail_tests {
+    use super::*;
+
+    fn prepare(image: image::RgbaImage) -> image::RgbaImage {
+        let mut source = std::io::Cursor::new(Vec::new());
+        image
+            .write_to(&mut source, image::ImageFormat::Png)
+            .unwrap();
+        let encoded = prepare_thumbnail(source.get_ref()).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .unwrap();
+        assert_eq!(
+            image::guess_format(&bytes).unwrap(),
+            image::ImageFormat::Png
+        );
+        image::load_from_memory(&bytes).unwrap().to_rgba8()
+    }
+
+    #[test]
+    fn preserves_transparent_and_partial_alpha_without_upscaling() {
+        let mut source = image::RgbaImage::from_pixel(256, 144, image::Rgba([255, 0, 255, 0]));
+        source.put_pixel(128, 72, image::Rgba([20, 40, 60, 128]));
+        source.put_pixel(129, 72, image::Rgba([255, 255, 255, 255]));
+        let prepared = prepare(source.clone());
+        assert_eq!(prepared, source);
+    }
+
+    #[test]
+    fn caps_size_one_third_smaller_and_prevents_hidden_color_bleed() {
+        let source = image::RgbaImage::from_fn(640, 360, |x, _| {
+            if x % 2 == 0 {
+                image::Rgba([0, 0, 255, 255])
+            } else {
+                image::Rgba([255, 0, 0, 0])
+            }
+        });
+        let prepared = prepare(source);
+        assert_eq!(prepared.dimensions(), (320, 180));
+        let pixel = prepared.get_pixel(160, 90).0;
+        assert_eq!(&pixel[..3], &[0, 0, 255]);
+        assert!((127..=128).contains(&pixel[3]));
+    }
 }
